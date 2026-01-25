@@ -16,6 +16,7 @@ from plane.db.models import (
     IssueComment,
     IssueLabel,
     IssueLink,
+    IssueRelation,
     Label,
     ProjectMember,
     State,
@@ -696,3 +697,57 @@ class IssueSearchSerializer(serializers.Serializer):
     project__identifier = serializers.CharField(required=True, help_text="Project identifier")
     project_id = serializers.CharField(required=True, help_text="Project ID")
     workspace__slug = serializers.CharField(required=True, help_text="Workspace slug")
+
+
+class IssueRelationSerializer(BaseSerializer):
+    """
+    Serializer for retrieving work item relations.
+    """
+
+    related_issue_detail = IssueLiteSerializer(source="related_issue", read_only=True)
+
+    class Meta:
+        model = IssueRelation
+        fields = "__all__"
+        read_only_fields = [
+            "id",
+            "workspace",
+            "project",
+            "issue",
+            "created_by",
+            "updated_by",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class IssueRelationCreateSerializer(BaseSerializer):
+    """
+    Serializer for creating work item relations.
+    """
+
+    relation_type = serializers.ChoiceField(
+        choices=[
+            ("blocking", "Blocking"),
+            ("blocked_by", "Blocked By"),
+            ("duplicate", "Duplicate"),
+            ("relates_to", "Relates To"),
+            ("start_after", "Start After"),
+            ("start_before", "Start Before"),
+            ("finish_after", "Finish After"),
+            ("finish_before", "Finish Before"),
+        ]
+    )
+
+    class Meta:
+        model = IssueRelation
+        fields = [
+            "related_issue",
+            "relation_type",
+        ]
+
+    def validate(self, data):
+        if str(data["related_issue"].id) == str(self.context.get("issue_id")):
+            raise serializers.ValidationError("Issue cannot be related to itself.")
+        return data
+

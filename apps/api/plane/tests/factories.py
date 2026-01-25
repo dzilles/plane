@@ -79,3 +79,32 @@ class ProjectMemberFactory(factory.django.DjangoModelFactory):
     role = 20  # Admin role by default
     created_at = factory.LazyFunction(timezone.now)
     updated_at = factory.LazyFunction(timezone.now)
+
+
+class StateFactory(factory.django.DjangoModelFactory):
+    """Factory for creating State instances"""
+
+    class Meta:
+        model = "db.State"
+
+    id = factory.LazyFunction(uuid4)
+    name = factory.Sequence(lambda n: f"State {n}")
+    project = factory.SubFactory(ProjectFactory)
+    workspace = factory.SelfAttribute("project.workspace")
+    created_by = factory.SelfAttribute("project.workspace.owner")
+    updated_by = factory.SelfAttribute("project.workspace.owner")
+
+
+class IssueFactory(factory.django.DjangoModelFactory):
+    """Factory for creating Issue instances"""
+
+    class Meta:
+        model = "db.Issue"
+
+    id = factory.LazyFunction(uuid4)
+    name = factory.Sequence(lambda n: f"Issue {n}")
+    project = factory.SubFactory(ProjectFactory)
+    workspace = factory.SelfAttribute("project.workspace")
+    state = factory.SubFactory(StateFactory, project=factory.SelfAttribute("..project"))
+    created_by = factory.SelfAttribute("project.workspace.owner")
+    updated_by = factory.SelfAttribute("project.workspace.owner")

@@ -49,6 +49,8 @@ from plane.api.serializers import (
     IssueLinkCreateSerializer,
     IssueLinkUpdateSerializer,
     LabelCreateUpdateSerializer,
+    IssueRelationSerializer,
+    IssueRelationCreateSerializer,
 )
 from plane.app.permissions import (
     ProjectEntityPermission,
@@ -62,6 +64,7 @@ from plane.db.models import (
     FileAsset,
     IssueComment,
     IssueLink,
+    IssueRelation,
     Label,
     Project,
     ProjectMember,
@@ -72,6 +75,7 @@ from plane.settings.storage import S3Storage
 from plane.bgtasks.storage_metadata_task import get_asset_object_metadata
 from .base import BaseAPIView
 from plane.utils.host import base_host
+from plane.utils.issue_relation_mapper import get_actual_relation
 from plane.bgtasks.webhook_task import model_activity
 from plane.app.permissions import ROLE
 from plane.utils.openapi import (
@@ -2216,3 +2220,160 @@ class IssueSearchEndpoint(BaseAPIView):
         )[: int(limit)]
 
         return Response({"issues": issue_results}, status=status.HTTP_200_OK)
+
+
+class IssueRelationListCreateAPIEndpoint(BaseAPIView):
+    """
+    Issue Relation List and Create Endpoint
+    """
+
+    permission_classes = [ProjectEntityPermission]
+    serializer_class = IssueRelationSerializer
+    model = IssueRelation
+
+    def get_queryset(self):
+        issue_id = self.kwargs.get("issue_id")
+        return (
+            IssueRelation.objects.filter(workspace__slug=self.kwargs.get("slug"))
+            .filter(project_id=self.kwargs.get("project_id"))
+            .filter(Q(issue_id=issue_id) | Q(related_issue_id=issue_id))
+            .select_related("related_issue", "issue")
+            .filter(
+                project__project_projectmember__member=self.request.user,
+                project__project_projectmember__is_active=True,
+            )
+            .filter(project__archived_at__isnull=True)
+            .order_by(self.kwargs.get("order_by", "-created_at"))
+            .distinct()
+        )
+
+    def get(self, request, slug, project_id, issue_id):
+        return self.paginate(
+            request=request,
+            queryset=(self.get_queryset()),
+            on_results=lambda issue_relations: IssueRelationSerializer(
+                issue_relations, many=True
+            ).data,
+        )
+
+    def post(self, request, slug, project_id, issue_id):
+        serializer = IssueRelationCreateSerializer(
+            data=request.data, context={"issue_id": issue_id}
+        )
+        if serializer.is_valid():
+            relation_type = serializer.validated_data.get("relation_type")
+            related_issue = serializer.validated_data.get("related_issue")
+
+            # Determine the actual relation and direction
+            if relation_type in ["blocking", "start_after", "finish_after"]:
+                # Swap for these types
+                source_issue_id = related_issue.id
+                target_issue_id = issue_id
+                actual_relation = get_actual_relation(relation_type)
+            else:
+                source_issue_id = issue_id
+                target_issue_id = related_issue.id
+                actual_relation = get_actual_relation(relation_type)
+
+            # Check if relation already exists
+            if IssueRelation.objects.filter(
+                issue_id=source_issue_id,
+                related_issue_id=target_issue_id,
+                relation_type=actual_relation,
+                deleted_at__isnull=True,
+            ).exists():
+                return Response(
+                    {"error": "Relation already exists"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # Create the relation
+            issue_relation = IssueRelation.objects.create(
+                issue_id=source_issue_id,
+                related_issue_id=target_issue_id,
+                relation_type=actual_relation,
+                project_id=project_id,
+                workspace_id=Project.objects.get(pk=project_id).workspace_id,
+                created_by=request.user,
+                updated_by=request.user,
+            )
+
+            # Log activity
+            issue_activity.delay(
+                type="issue_relation.activity.created",
+                requested_data=json.dumps(request.data, cls=DjangoJSONEncoder),
+                actor_id=str(request.user.id),
+                issue_id=str(issue_id),
+                project_id=str(project_id),
+                current_instance=None,
+                epoch=int(timezone.now().timestamp()),
+                notification=True,
+                origin=base_host(request=request, is_app=True),
+            )
+
+            return Response(
+                IssueRelationSerializer(issue_relation).data,
+                status=status.HTTP_201_CREATED,
+            )
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+class IssueRelationDetailAPIEndpoint(BaseAPIView):
+    """
+    Issue Relation Detail Endpoint
+    """
+
+    permission_classes = [ProjectEntityPermission]
+    serializer_class = IssueRelationSerializer
+    model = IssueRelation
+
+    def get_queryset(self):
+        issue_id = self.kwargs.get("issue_id")
+        return (
+            IssueRelation.objects.filter(workspace__slug=self.kwargs.get("slug"))
+            .filter(project_id=self.kwargs.get("project_id"))
+            .filter(Q(issue_id=issue_id) | Q(related_issue_id=issue_id))
+            .select_related("related_issue", "issue")
+            .filter(
+                project__project_projectmember__member=self.request.user,
+                project__project_projectmember__is_active=True,
+            )
+            .filter(project__archived_at__isnull=True)
+            .distinct()
+        )
+
+    def get(self, request, slug, project_id, issue_id, pk):
+        issue_relation = self.get_queryset().filter(pk=pk).first()
+        if issue_relation:
+            return Response(
+                IssueRelationSerializer(issue_relation).data, status=status.HTTP_200_OK
+            )
+        return Response(
+            {"error": "Relation not found"}, status=status.HTTP_404_NOT_FOUND
+        )
+
+    def delete(self, request, slug, project_id, issue_id, pk):
+        issue_relation = self.get_queryset().filter(pk=pk).first()
+        if issue_relation:
+            issue_relation.delete()
+
+            # Log activity
+            issue_activity.delay(
+                type="issue_relation.activity.deleted",
+                requested_data=json.dumps(request.data, cls=DjangoJSONEncoder),
+                actor_id=str(request.user.id),
+                issue_id=str(issue_id),
+                project_id=str(project_id),
+                current_instance=json.dumps(
+                    IssueRelationSerializer(issue_relation).data, cls=DjangoJSONEncoder
+                ),
+                epoch=int(timezone.now().timestamp()),
+                notification=True,
+                origin=base_host(request=request, is_app=True),
+            )
+
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        return Response(
+            {"error": "Relation not found"}, status=status.HTTP_404_NOT_FOUND
+        )
+

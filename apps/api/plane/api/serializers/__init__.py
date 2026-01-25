@@ -21,6 +21,8 @@ from .issue import (
     IssueCommentCreateSerializer,
     IssueLinkCreateSerializer,
     IssueLinkUpdateSerializer,
+    IssueRelationSerializer,
+    IssueRelationCreateSerializer,
 )
 from .state import StateLiteSerializer, StateSerializer
 from .cycle import (

@@ -24,6 +24,8 @@ from .issue import (
     IssueAttachmentListCreateAPIEndpoint,
     IssueAttachmentDetailAPIEndpoint,
     IssueSearchEndpoint,
+    IssueRelationListCreateAPIEndpoint,
+    IssueRelationDetailAPIEndpoint,
 )
 
 from .cycle import (
